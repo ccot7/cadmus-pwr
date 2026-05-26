@@ -70,6 +70,11 @@
 #define GRAPH_HEIGHT_ZOOM   200     /* expanded zoom graph height    */
 #define CORE_ROW_HEIGHT     22      /* per-core row height           */
 
+/* ─── Heatmap column widths based on window size ─────────────────── */
+#define HEATMAP_COLS_WIDE   16
+#define HEATMAP_COLS_MEDIUM 8
+#define HEATMAP_COLS_NARROW 4
+
 /* ─── Refresh presets ────────────────────────────────────────────── */
 static const int REFRESH_PRESETS[] = { 250, 500, 1000, 2000 };
 static const int NUM_PRESETS       = 4;
@@ -197,11 +202,12 @@ typedef struct {
     uint64_t min_freq_khz;
     double   util_pct;
     double   estimated_watts;
-    CpuStat  prev_stat;          /* renamed from 'prev' — less ambiguous */
+    CpuStat  prev_stat;
 } CoreInfo;
 
 typedef struct {
     char   name[64];
+    char   temp_path[PATH_BUF];   /* Cached path for faster updates */
     double temp_c;
 } ThermalZone;
 
@@ -335,7 +341,11 @@ static void     set_zoom          (AppWidgets *, ZoomTarget);
  *  SYSFS / TIME HELPERS
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* Read a uint64 from a sysfs file. Returns 0 on success, -1 on failure. */
+/*
+ * Read a uint64 from a sysfs file.
+ * Returns 0 on success, -1 on failure (including parse errors).
+ * Now properly validates that we actually parsed a number.
+ */
 static int read_u64(const char *path, uint64_t *out)
 {
     int fd = open(path, O_RDONLY);
@@ -347,7 +357,19 @@ static int read_u64(const char *path, uint64_t *out)
 
     if (n <= 0) return -1;
     buf[n] = '\0';
-    *out = (uint64_t)strtoull(buf, NULL, 10);
+
+    char *endptr;
+    *out = strtoull(buf, &endptr, 10);
+
+    /*
+     * Validate the parse. endptr == buf means nothing was consumed.
+     * Allow '\0', '\n', and ' ' as valid terminators — some sysfs files
+     * on certain kernel versions emit a trailing space before the newline.
+     */
+    if (endptr == buf ||
+        (*endptr != '\0' && *endptr != '\n' && *endptr != ' '))
+        return -1;
+
     return 0;
 }
 
@@ -440,7 +462,7 @@ static void discover_rapl(SystemState *s)
     closedir(dir);
 
     /* TDP from package power limit */
-    char tdp_path[256];
+    char tdp_path[PATH_BUF];
     snprintf(tdp_path, sizeof(tdp_path),
              "%s/intel-rapl:0/constraint_0_power_limit_uw", base);
     uint64_t tdp_uw = 0;
@@ -502,6 +524,9 @@ static void discover_thermal(SystemState *s)
             !strstr(z->name, "cpu"))
             continue;
 
+        /* Cache the temperature path for faster updates */
+        snprintf(z->temp_path, sizeof(z->temp_path), "%s", temp_path);
+
         uint64_t temp_mc = 0;
         if (read_u64(temp_path, &temp_mc) == 0) {
             z->temp_c = (double)temp_mc / 1000.0;
@@ -549,8 +574,13 @@ static void update_rapl(SystemState *s, double elapsed)
 /*
  * Estimate per-core power by distributing the RAPL core domain budget
  * across logical cores weighted by utilisation × (freq / max_freq)².
- * This approximates voltage × current load. Falls back to pkg_watts
- * if the core domain is not exposed by the hardware.
+ *
+ * Physics model: P ∝ activity × V² × f
+ * Since V scales roughly linearly with f in turbo range,
+ * P ∝ activity × f³ in theory. We use f² as a practical
+ * approximation (less aggressive, matches observed data better).
+ *
+ * Falls back to pkg_watts if the core domain is not exposed.
  * These are estimates, not direct measurements.
  */
 static void update_per_core_power(SystemState *s)
@@ -600,15 +630,19 @@ static void read_proc_stat(CpuStat *stats, int max_count, int *count)
         if (line[3] == ' ') continue;   /* skip aggregate "cpu " line */
 
         CpuStat *st = &stats[*count];
-       sscanf(line, "cpu%*d %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
-       &st->user, &st->nice, &st->system, &st->idle,
-       &st->iowait, &st->irq, &st->softirq, &st->steal);
-        (*count)++;
+        /* Break the long sscanf into readable lines */
+        int n = sscanf(line,
+                       "cpu%*d %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64
+                       " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
+                       &st->user, &st->nice, &st->system, &st->idle,
+                       &st->iowait, &st->irq, &st->softirq, &st->steal);
+        if (n == 8)  /* Only increment if we parsed all fields */
+            (*count)++;
     }
     fclose(f);
 }
 
-static double cpu_util_diff(const CpuStat *prev, const CpuStat *cur)
+static inline double cpu_util_diff(const CpuStat *prev, const CpuStat *cur)
 {
     uint64_t prev_idle  = prev->idle + prev->iowait;
     uint64_t cur_idle   = cur->idle  + cur->iowait;
@@ -649,34 +683,14 @@ static void update_cores(SystemState *s)
 
 static void update_thermal(SystemState *s)
 {
-    const char *base = "/sys/class/thermal";
-    DIR *dir = opendir(base);
-    if (!dir) return;
-
-    struct dirent *ent;
-    int idx = 0;
-
-    while ((ent = readdir(dir)) != NULL && idx < s->num_zones) {
-        if (strncmp(ent->d_name, "thermal_zone", 12) != 0) continue;
-
-        char type_path[PATH_BUF], temp_path[PATH_BUF], type[64] = {0};
-        snprintf(type_path, sizeof(type_path), "%s/%s/type", base, ent->d_name);
-        snprintf(temp_path, sizeof(temp_path), "%s/%s/temp", base, ent->d_name);
-
-        if (read_str(type_path, type, sizeof(type)) < 0) continue;
-
-        if (!strstr(type, "x86_pkg") &&
-            !strstr(type, "acpitz")  &&
-            !strstr(type, "cpu"))
-            continue;
-
+    /* Use cached paths from discovery for faster updates */
+    for (int i = 0; i < s->num_zones; i++) {
+        ThermalZone *z = &s->zones[i];
         uint64_t mc = 0;
-        if (read_u64(temp_path, &mc) == 0) {
-            s->zones[idx].temp_c = (double)mc / 1000.0;
-            idx++;
+        if (read_u64(z->temp_path, &mc) == 0) {
+            z->temp_c = (double)mc / 1000.0;
         }
     }
-    closedir(dir);
 
     /* Throttle detection */
     s->throttling = 0;
@@ -1142,7 +1156,10 @@ static gboolean on_draw_heatmap(GtkWidget *widget, cairo_t *cr, gpointer data)
     int n = s->num_cores;
     if (n == 0) return FALSE;
 
-    int cols   = (w > 600) ? 16 : (w > 400) ? 8 : 4;
+    /* Use named constants instead of magic numbers */
+    int cols = (w > 600) ? HEATMAP_COLS_WIDE
+              : (w > 400) ? HEATMAP_COLS_MEDIUM
+              : HEATMAP_COLS_NARROW;
     if (cols > n) cols = n;
     int rows   = (n + cols - 1) / cols;
     int cell_w = (w - 2) / cols;
@@ -1891,7 +1908,7 @@ static void build_ui(AppWidgets *app)
 
     /* Heatmap view */
     app->draw_heatmap = gtk_drawing_area_new();
-    int hm_rows = (app->num_core_widgets + 15) / 16;
+    int hm_rows = (app->num_core_widgets + HEATMAP_COLS_WIDE - 1) / HEATMAP_COLS_WIDE;
     int hm_h    = hm_rows * HEATMAP_CELL_H + 4;
     if (hm_h < 64) hm_h = 64;
     gtk_widget_set_size_request(app->draw_heatmap, -1, hm_h);
