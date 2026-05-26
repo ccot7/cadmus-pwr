@@ -54,7 +54,7 @@
 
 /* ─── Application identity ───────────────────────────────────────── */
 #define APP_NAME        "CadmusPwr — Power Monitor"
-#define APP_VERSION     "1.0.1"
+#define APP_VERSION     "1.0.2"
 #define APP_SUBTITLE    "Linux CPU Monitor"
 
 /* ─── Hardware limits ────────────────────────────────────────────── */
@@ -536,6 +536,35 @@ static void discover_thermal(SystemState *s)
     closedir(dir);
 }
 
+/*
+ * Get the CPU package temperature from available thermal zones.
+ * Priority: x86_pkg_temp > cpu-thermal > any zone with "cpu" in name
+ * Falls back to zone 0 if no CPU zone is found.
+ */
+static double get_cpu_package_temp(SystemState *s)
+{
+    /* First pass: look for exact x86_pkg_temp (Intel/AMD package sensor) */
+    for (int i = 0; i < s->num_zones; i++) {
+        if (strstr(s->zones[i].name, "x86_pkg")) {
+            return s->zones[i].temp_c;
+        }
+    }
+    
+    /* Second pass: look for cpu-thermal or any zone with "cpu" in name */
+    for (int i = 0; i < s->num_zones; i++) {
+        if (strstr(s->zones[i].name, "cpu")) {
+            return s->zones[i].temp_c;
+        }
+    }
+    
+    /* Fallback: return the first zone (old behaviour) */
+    if (s->num_zones > 0) {
+        return s->zones[0].temp_c;
+    }
+    
+    return 0.0;
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  SYSTEM DATA — UPDATES
  * ═══════════════════════════════════════════════════════════════════ */
@@ -705,8 +734,7 @@ static void update_thermal(SystemState *s)
 static void push_history(SystemState *s)
 {
     s->pkg_history[s->history_pos]  = s->pkg_watts;
-    s->temp_history[s->history_pos] = (s->num_zones > 0)
-        ? s->zones[0].temp_c : 0.0;
+    s->temp_history[s->history_pos] = get_cpu_package_temp(s);
 
     double avg_util = 0.0;
     for (int i = 0; i < s->num_cores; i++)
@@ -937,7 +965,7 @@ static gboolean on_draw_temp_graph(GtkWidget *widget, cairo_t *cr, gpointer data
     int w = gtk_widget_get_allocated_width(widget);
     int h = gtk_widget_get_allocated_height(widget);
 
-    double temp = (s->num_zones > 0) ? s->zones[0].temp_c : 0.0;
+    double temp = get_cpu_package_temp(s);
     double r, g, b;
     get_temp_color(temp, &r, &g, &b);
 
@@ -990,7 +1018,7 @@ static gboolean on_draw_zoom_graph(GtkWidget *widget, cairo_t *cr, gpointer data
         break;
     }
     case ZOOM_TEMP: {
-        double temp = (s->num_zones > 0) ? s->zones[0].temp_c : 0.0;
+        double temp = get_cpu_package_temp(s);
         get_temp_color(temp, &r, &g, &b);
         draw_hud_graph(cr, w, h,
                        s->temp_history, s->history_count, s->history_pos,
@@ -1826,7 +1854,7 @@ static void build_ui(AppWidgets *app)
 
     GtkWidget *pg_card, *tg_card, *ug_card;   /* local — only needed here */
     MAKE_GRAPH_CARD(pg_card, app->draw_pkg_graph,  "PACKAGE POWER  //  60s")
-    MAKE_GRAPH_CARD(tg_card, app->draw_temp_graph, "TEMPERATURE  //  60s")
+    MAKE_GRAPH_CARD(tg_card, app->draw_temp_graph, "CPU TEMPERATURE  //  60s")
     MAKE_GRAPH_CARD(ug_card, app->draw_util_graph, "CPU UTILIZATION  //  60s")
     (void)pg_card; (void)tg_card; (void)ug_card;
 #undef MAKE_GRAPH_CARD

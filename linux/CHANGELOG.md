@@ -2,6 +2,30 @@
 
 ---
 
+## [1.0.2] — 2026-05-26
+
+### Added
+
+- **CPU package temperature prioritization** — graph now shows the actual CPU temperature (`x86_pkg_temp` or `cpu-thermal`) instead of the first thermal zone found (which was often a motherboard `acpitz` sensor)
+- **Graph title clarification** — temperature graph renamed from `"TEMPERATURE"` to `"CPU TEMPERATURE"` to eliminate user confusion about which sensor is being displayed
+- **`get_cpu_package_temp()` helper function** — centralized logic for selecting the correct thermal zone with priority: `x86_pkg_temp` > `cpu-thermal` > any zone containing `"cpu"` > fallback to first zone
+
+### Changed
+
+- **Temperature graph data source** — `push_history()`, `on_draw_temp_graph()`, and `on_draw_zoom_graph()` now call `get_cpu_package_temp()` instead of blindly using `zones[0].temp_c`
+- **Temperature card unchanged** — all thermal zones still displayed in the temperature card for complete system visibility (users see both CPU and motherboard sensors)
+
+### Improved
+
+- **Thermal accuracy** — users no longer see a steady motherboard temperature while their CPU is actually running hotter; graph now reflects real CPU thermals
+- **User experience** — graph title now clearly indicates it shows CPU temperature, preventing misinterpretation
+
+### Fixed
+
+- **Graph showing wrong temperature** — on systems with multiple thermal zones where `acpitz` appeared before `x86_pkg_temp` in directory enumeration, the graph incorrectly displayed motherboard temperature instead of CPU package temperature
+
+---
+
 ## [1.0.1] — 2026-05-26
 
 ### Changed
