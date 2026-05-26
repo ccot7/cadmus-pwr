@@ -54,7 +54,7 @@
 
 /* ─── Application identity ───────────────────────────────────────── */
 #define APP_NAME        "CadmusPwr — Power Monitor"
-#define APP_VERSION     "1.0.0"
+#define APP_VERSION     "1.0.1"
 #define APP_SUBTITLE    "Linux CPU Monitor"
 
 /* ─── Hardware limits ────────────────────────────────────────────── */
