@@ -2,6 +2,29 @@
 
 ---
 
+## [1.0.1] — 2026-05-26
+
+### Changed
+
+- **`read_u64` parse validation** — now accepts trailing spaces before newline (some kernel versions write `"123 \n"`); previously rejected valid sysfs values on certain kernels
+- **Thermal zone path handling** — `temp_path` now cached during discovery instead of rebuilding on every update; eliminates repeated directory scans and `snprintf` calls
+- **Heatmap row calculation** — ceiling division formula `(n + COLS - 1) / COLS` replaces incorrect direct `COLS` usage; ensures correct row count for partially filled grids
+- **`tdp_path` buffer size** — increased from hardcoded 256 to `PATH_BUF` (512) for consistency with all other sysfs paths
+
+### Improved
+
+- **Per-core power estimation documentation** — physics model (`P ∝ activity × V² × f`) and squared-frequency approximation explained inline
+- **`read_proc_stat` formatting** — long `sscanf` split across multiple lines for readability and easier maintenance
+- **Heatmap column constants** — `HEATMAP_COLS_WIDE` (16), `HEATMAP_COLS_MEDIUM` (8), `HEATMAP_COLS_NARROW` (4) replace magic numbers
+- **`cpu_util_diff` marked `static inline`** — small performance optimisation
+- **`update_thermal` simplified** — uses cached `temp_path` instead of re-scanning `/sys/class/thermal` each iteration
+
+### Fixed
+
+- None in this release
+
+---
+
 ## [1.0.0] — 2026-04-08
 
 Initial release.
